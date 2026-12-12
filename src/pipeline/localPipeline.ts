@@ -756,7 +756,7 @@ export async function runPageOcrAndEscalation(
         } else if (resp.ok && data.text) {
           textAi = data.text;
           confAi = data.confidence;
-          aiProvider = 'gemini';
+          aiProvider = data.provider ?? settings.aiProvider;
 
           const dist = item.textLocal
             ? normalizedEditDistance(item.textLocal, data.text)
@@ -777,6 +777,7 @@ export async function runPageOcrAndEscalation(
             resp.status === 401 ||
             resp.status === 403 ||
             resp.status === 429 ||
+            resp.status === 503 ||
             (aiError && /PERMISSION_DENIED|API_KEY_INVALID|billing|free tier/i.test(aiError))
           ) {
             aiFatalBlocked = true;

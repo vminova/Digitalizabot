@@ -858,6 +858,25 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-4 text-xs">
+                  <div className="col-span-2">
+                    <label className="block text-slate-600 mb-1" htmlFor="ai-provider">
+                      Provedor da IA externa
+                    </label>
+                    <select
+                      id="ai-provider"
+                      value={settings.aiProvider}
+                      onChange={(e) =>
+                        saveSettings({ aiProvider: e.target.value as AppSettings['aiProvider'] })
+                      }
+                      className="w-full px-3 py-1.5 border border-slate-300 rounded-md bg-white"
+                    >
+                      <option value="gemini">Google Gemini</option>
+                      <option value="nemotron">NVIDIA Nemotron via OpenRouter</option>
+                    </select>
+                    <p className="mt-1 text-slate-500">
+                      A chave do provedor fica apenas no servidor; as chamadas enviam recortes mascarados.
+                    </p>
+                  </div>
                   <div>
                     <label className="block text-slate-600 mb-1">Limiar Aceitação (T_high)</label>
                     <input

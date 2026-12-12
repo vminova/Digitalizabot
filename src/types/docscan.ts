@@ -198,6 +198,7 @@ export interface AppSettings {
   tLow: number;
   agreeEditDistance: number;
   aiEnabled: boolean;
+  aiProvider: 'gemini' | 'nemotron';
   strictOfflineDefault: boolean;
   piiGateEnabled: boolean;
   maxCostPerDayEur: number;

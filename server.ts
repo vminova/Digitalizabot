@@ -11,6 +11,7 @@ import type {
   PageRecord,
 } from './src/types/docscan.js';
 import { transcribeLineCropWithGemini } from './server/gemini.js';
+import { transcribeLineCropWithNemotron } from './server/openrouter.js';
 import { inspectPII } from './server/privacy.js';
 import {
   computeMetricsSummary,
@@ -424,7 +425,7 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
-  // Server-side Gemini escalation endpoint (polygon-masked line crops ONLY)
+  // Server-side AI escalation endpoint (polygon-masked line crops ONLY)
   app.post('/api/ai/transcribe-line', async (req, res) => {
     const db = loadDb();
     const {
@@ -471,13 +472,19 @@ async function startServer() {
       });
     }
 
+    const selectedProvider = db.settings.aiProvider ?? 'nemotron';
+    const provider = selectedProvider === 'nemotron' ? 'openrouter-nemotron' : 'gemini';
+
     try {
-      const result = await transcribeLineCropWithGemini(maskedLineDataUrl, adjacentLabelHint);
+      const result =
+        selectedProvider === 'nemotron'
+          ? await transcribeLineCropWithNemotron(maskedLineDataUrl, adjacentLabelHint)
+          : await transcribeLineCropWithGemini(maskedLineDataUrl, adjacentLabelHint);
       const callRecord = {
         id: crypto.randomUUID(),
         lineId: lineId || crypto.randomUUID(),
         documentId: documentId || 'pending',
-        provider: 'gemini',
+        provider,
         model: result.model,
         maskedPolygonUsed: true,
         tokensIn: result.tokensIn,
@@ -490,30 +497,32 @@ async function startServer() {
       saveDb(db);
       return res.json({
         piiBlocked: false,
+        provider,
         ...result,
       });
     } catch (err: any) {
-      const rawMsg = err instanceof Error ? err.message : 'Erro ao contactar o serviço Gemini.';
+      const rawMsg = err instanceof Error ? err.message : `Erro ao contactar ${provider}.`;
       const status = typeof err?.status === 'number' ? err.status : 502;
-      if (status === 403 || /PERMISSION_DENIED|free tier is not available|billing/i.test(rawMsg)) {
-        return res.status(403).json({
-          error:
-            'Escalada IA indisponível (403 PERMISSION_DENIED): o nível gratuito da API Gemini não está ativo neste projeto/chave. Verifica a GEMINI_API_KEY ou ativa a faturação em Settings > Secrets.',
+      const providerLabel = selectedProvider === 'nemotron' ? 'OpenRouter' : 'Gemini';
+      if (status === 503) {
+        return res.status(503).json({
+          error: `${providerLabel} selecionado, mas a chave de API não está configurada nas Secrets do servidor.`,
         });
       }
-      if (status === 400 || /API_KEY_INVALID/i.test(rawMsg)) {
-        return res.status(400).json({
-          error:
-            'Chave Gemini inválida (400 API_KEY_INVALID). Verifica a GEMINI_API_KEY em Settings > Secrets.',
+      if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
+        return res.status(status === 401 ? 401 : 403).json({
+          error: `A chave ou permissões de ${providerLabel} são inválidas. Verifica as Secrets do servidor.`,
         });
       }
       if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {
         return res.status(429).json({
-          error:
-            'Limite de quota Gemini atingido (429 RESOURCE_EXHAUSTED). Aguarda alguns instantes ou verifica o plano em Settings > Secrets.',
+          error: `Limite de utilização de ${providerLabel} atingido. Verifica o plano e a quota do provedor.`,
         });
       }
-      return res.status(502).json({ error: rawMsg });
+      if (status === 400) {
+        return res.status(400).json({ error: `Pedido rejeitado por ${providerLabel}: ${rawMsg}` });
+      }
+      return res.status(502).json({ error: `Falha ao contactar ${providerLabel}: ${rawMsg}` });
     }
   });
 
@@ -861,7 +870,12 @@ async function startServer() {
 
   app.put('/api/settings', (req, res) => {
     const db = loadDb();
-    db.settings = { ...db.settings, ...req.body };
+    const { aiProvider, ...settingsPatch } = req.body;
+    db.settings = {
+      ...db.settings,
+      ...settingsPatch,
+      ...(aiProvider === 'gemini' || aiProvider === 'nemotron' ? { aiProvider } : {}),
+    };
     saveDb(db);
     res.json(db.settings);
   });

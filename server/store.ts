@@ -141,6 +141,7 @@ function defaultState(): DatabaseState {
       tLow: 0.55,
       agreeEditDistance: 0.15,
       aiEnabled: true,
+      aiProvider: 'nemotron',
       strictOfflineDefault: false,
       piiGateEnabled: true,
       maxCostPerDayEur: 5.0,
@@ -169,6 +170,10 @@ export function loadDb(): DatabaseState {
     try {
       const raw = fs.readFileSync(DB_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as DatabaseState;
+      if (!parsed.settings?.aiProvider) {
+        parsed.settings.aiProvider = 'nemotron';
+        saveDb(parsed);
+      }
       // Upgrade legacy v1 default model pointer so improved pipeline bypasses stale v1 caches
       if (parsed.settings?.activeModelVersionId === 'model-kraken-pt-base-v1') {
         const nextId = 'model-kraken-pt-base-v1.1';

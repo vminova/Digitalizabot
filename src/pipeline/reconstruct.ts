@@ -113,21 +113,12 @@ export function reconstructPageCanvas(
   const ctx = outCanvas.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(originalCanvas, 0, 0);
 
-  const handwrittenRegionIds = new Set(
-    regions.filter((r) => r.type === 'handwritten').map((r) => r.id)
-  );
-
-  // Replace ONLY genuinely handwritten lines (that have a valid transcription) or
-  // printed lines whose text was explicitly corrected by a human reviewer.
-  // Printed lines and tables stay 100% crisp pixel-for-pixel from the original scan.
+  // Unverified AI transcriptions never replace source handwriting.
+  // Printed lines and tables remain pixel-for-pixel from the original scan.
   const targetLines = lines.filter((l) => {
-    if (l.state === 'rejected') return false;
+    if (l.state !== 'gold') return false;
     const text = (l.textFinal || l.textLocal || '').trim();
-    if (!text || text === '[ilegível]') return false;
-
-    const isHand = l.isHandwritten ?? handwrittenRegionIds.has(l.regionId);
-    const humanEditedText = l.state === 'gold' && text !== (l.textLocal || '').trim();
-    return isHand || humanEditedText;
+    return Boolean(text && text !== '[ilegível]' && text !== (l.textLocal || '').trim());
   });
 
   if (targetLines.length === 0) return outCanvas;

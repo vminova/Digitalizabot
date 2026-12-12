@@ -287,23 +287,26 @@ export function cropPolygonMaskedLine(
   const h = Math.max(8, y2 - y1);
 
   const crop = document.createElement('canvas');
-  crop.width = w;
-  crop.height = h;
+  const scale = w < 1000 ? 3 : 2;
+  crop.width = w * scale;
+  crop.height = h * scale;
   const ctx = crop.getContext('2d', { willReadFrequently: true })!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillRect(0, 0, crop.width, crop.height);
 
   ctx.save();
   if (polygon.length >= 3) {
     ctx.beginPath();
-    ctx.moveTo(polygon[0][0] - x1, polygon[0][1] - y1);
+    ctx.moveTo((polygon[0][0] - x1) * scale, (polygon[0][1] - y1) * scale);
     for (let i = 1; i < polygon.length; i++) {
-      ctx.lineTo(polygon[i][0] - x1, polygon[i][1] - y1);
+      ctx.lineTo((polygon[i][0] - x1) * scale, (polygon[i][1] - y1) * scale);
     }
     ctx.closePath();
     ctx.clip();
   }
-  ctx.drawImage(canvas, x1, y1, w, h, 0, 0, w, h);
+  ctx.drawImage(canvas, x1, y1, w, h, 0, 0, crop.width, crop.height);
   ctx.restore();
 
   const webp = crop.toDataURL('image/webp', 0.9);
@@ -315,11 +318,11 @@ export function cropPolygonMaskedLine(
  * (such as blue-ink cursive names, dates, signatures, and table cell entries),
  * splitting horizontal columns on empty gaps >= 20px or structural table dividers.
  */
-function detectUncoveredHandwrittenRegions(
+export function detectUncoveredHandwrittenRegions(
   canvas: HTMLCanvasElement,
   structuralMask: Uint8Array,
   existingBboxes: [number, number, number, number][]
-): [number, number, number, number][] {
+): Array<{ bbox: [number, number, number, number]; polygon: [number, number][] }> {
   const w = canvas.width;
   const h = canvas.height;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -351,7 +354,7 @@ function detectUncoveredHandwrittenRegions(
     rowCounts[y] = count;
   }
 
-  const regions: [number, number, number, number][] = [];
+  const regions: Array<{ bbox: [number, number, number, number]; polygon: [number, number][] }> = [];
   let inBand = false;
   let bandY1 = 0;
 
@@ -366,95 +369,132 @@ function detectUncoveredHandwrittenRegions(
       const bandH = bandY2 - bandY1;
       if (bandH < 10 || bandH > 125) continue;
 
-      // Split band horizontally into isolated column/cell clusters
-      const colInk = new Int32Array(w);
-      for (let x = xMinBound; x < xMaxBound; x++) {
-        let c = 0;
-        for (let yy = bandY1; yy <= bandY2; yy += 2) {
-          if (isInkPixel(x, yy)) c++;
+      // Descenders can bridge two physical text lines. Split at the valley of
+      // the horizontal ink projection instead of passing both baselines to a
+      // single-line transcription model.
+      const peaks: number[] = [];
+      const halfWindow = 3;
+      for (let yy = bandY1 + halfWindow; yy <= bandY2 - halfWindow; yy++) {
+        const value = rowCounts[yy];
+        if (value < 8) continue;
+        let highest = true;
+        for (let ky = yy - halfWindow; ky <= yy + halfWindow; ky++) {
+          if (rowCounts[ky] > value) highest = false;
         }
-        colInk[x] = c;
+        if (highest && (peaks.length === 0 || yy - peaks[peaks.length - 1] > 6)) {
+          peaks.push(yy);
+        }
       }
 
-      let inSeg = false;
-      let segX1 = 0;
-      let gapRun = 0;
+      const lineBands: [number, number][] = [];
+      let start = bandY1;
+      for (let i = 0; i < peaks.length - 1; i++) {
+        const left = peaks[i];
+        const right = peaks[i + 1];
+        if (right - left < 11) continue;
+        const from = left + Math.round((right - left) * 0.55);
+        const to = left + Math.round((right - left) * 0.75);
+        let valley = from;
+        for (let yy = from; yy <= to; yy++) {
+          if (rowCounts[yy] < rowCounts[valley]) valley = yy;
+        }
+        if (valley - start < 10 || bandY2 - valley < 10) continue;
+        lineBands.push([start, valley - 1]);
+        start = valley + 1;
+      }
+      lineBands.push([start, bandY2]);
 
-      const flushSegment = (segX2: number) => {
-        if (segX2 - segX1 < 16) return;
+      for (const [rowY1, rowY2] of lineBands) {
+        const rowBandH = rowY2 - rowY1 + 1;
+        if (rowBandH < 7) continue;
+        const colInk = new Int32Array(w);
+        for (let x = xMinBound; x < xMaxBound; x++) {
+          for (let yy = rowY1; yy <= rowY2; yy++) {
+            if (isInkPixel(x, yy)) colInk[x]++;
+          }
+        }
 
-        // Tighten vertical bounds strictly around ink in [segX1..segX2]
-        let minY = bandY2;
-        let maxY = bandY1;
-        let inkHits = 0;
-        for (let yy = bandY1; yy <= bandY2; yy++) {
-          for (let xx = segX1; xx <= segX2; xx += 2) {
-            if (isInkPixel(xx, yy)) {
-              inkHits++;
-              if (yy < minY) minY = yy;
-              if (yy > maxY) maxY = yy;
+        let inSeg = false;
+        let segX1 = 0;
+        let gapRun = 0;
+
+        const flushSegment = (segX2: number) => {
+          if (segX2 - segX1 < 16) return;
+
+          let minY = rowY2;
+          let maxY = rowY1;
+          let inkHits = 0;
+          for (let yy = rowY1; yy <= rowY2; yy++) {
+            for (let xx = segX1; xx <= segX2; xx++) {
+              if (isInkPixel(xx, yy)) {
+                inkHits++;
+                if (yy < minY) minY = yy;
+                if (yy > maxY) maxY = yy;
+              }
+            }
+          }
+          if (inkHits < 8 || maxY - minY < 7) return;
+
+          const bbox: [number, number, number, number] = [
+            Math.max(0, segX1 - 4),
+            Math.max(0, rowY1 - 4),
+            Math.min(w, segX2 + 4),
+            Math.min(h, rowY2 + 5),
+          ];
+
+          const bw = bbox[2] - bbox[0];
+          const feat = analyzeLineCropFeatures(canvas, bbox, structuralMask);
+          if (feat.inkDensity < 0.012) return;
+          const isHeaderLogo = bbox[1] < h * 0.14 && bbox[0] < w * 0.3 && bw < 90 && feat.inkDensity > 0.25;
+          if (isHeaderLogo) return;
+
+          const overlaps = existingBboxes.some((eb) => {
+            const ix1 = Math.max(bbox[0], eb[0]);
+            const iy1 = Math.max(bbox[1], eb[1]);
+            const ix2 = Math.min(bbox[2], eb[2]);
+            const iy2 = Math.min(bbox[3], eb[3]);
+            if (ix2 <= ix1 || iy2 <= iy1) return false;
+            const inter = (ix2 - ix1) * (iy2 - iy1);
+            const area = bw * (bbox[3] - bbox[1]);
+            return inter / Math.max(1, area) > 0.25;
+          });
+
+          if (!overlaps) {
+            regions.push({
+              bbox,
+              polygon: [
+                [bbox[0], bbox[1]],
+                [bbox[2], bbox[1]],
+                [bbox[2], bbox[3]],
+                [bbox[0], bbox[3]],
+              ],
+            });
+          }
+        };
+
+        for (let x = xMinBound; x < xMaxBound; x++) {
+          let structHits = 0;
+          for (let yy = rowY1; yy <= rowY2; yy += 3) {
+            if (structuralMask[yy * w + x] === 1) structHits++;
+          }
+          const isDivider = structHits > Math.max(2, rowBandH / 6);
+
+          if (colInk[x] > 0 && !isDivider) {
+            if (!inSeg) {
+              inSeg = true;
+              segX1 = x;
+            }
+            gapRun = 0;
+          } else if (inSeg) {
+            gapRun += isDivider ? 24 : 1;
+            if (gapRun >= 22) {
+              flushSegment(x - gapRun);
+              inSeg = false;
+              gapRun = 0;
             }
           }
         }
-        if (inkHits < 8 || maxY - minY < 8) return;
-
-        const bbox: [number, number, number, number] = [
-          Math.max(0, segX1 - 4),
-          Math.max(0, minY - 4),
-          Math.min(w, segX2 + 4),
-          Math.min(h, maxY + 4),
-        ];
-
-        const bw = bbox[2] - bbox[0];
-        const bh = bbox[3] - bbox[1];
-        const feat = analyzeLineCropFeatures(canvas, bbox, structuralMask);
-
-        // Skip very sparse dust or header logo icon blobs
-        if (feat.inkDensity < 0.018) return;
-        const isHeaderLogo = bbox[1] < h * 0.14 && bbox[0] < w * 0.3 && bw < 90 && feat.inkDensity > 0.25;
-        if (isHeaderLogo) return;
-
-        const overlaps = existingBboxes.some((eb) => {
-          const ix1 = Math.max(bbox[0], eb[0]);
-          const iy1 = Math.max(bbox[1], eb[1]);
-          const ix2 = Math.min(bbox[2], eb[2]);
-          const iy2 = Math.min(bbox[3], eb[3]);
-          if (ix2 <= ix1 || iy2 <= iy1) return false;
-          const inter = (ix2 - ix1) * (iy2 - iy1);
-          const area = bw * bh;
-          return inter / Math.max(1, area) > 0.25;
-        });
-
-        if (!overlaps) {
-          regions.push(bbox);
-        }
-      };
-
-      for (let x = xMinBound; x < xMaxBound; x++) {
-        // Check if column is a vertical table structural divider inside the band
-        let structHits = 0;
-        for (let yy = bandY1; yy <= bandY2; yy += 3) {
-          if (structuralMask[yy * w + x] === 1) structHits++;
-        }
-        const isDivider = structHits > Math.max(2, bandH / 6);
-
-        if (colInk[x] > 0 && !isDivider) {
-          if (!inSeg) {
-            inSeg = true;
-            segX1 = x;
-          }
-          gapRun = 0;
-        } else if (inSeg) {
-          gapRun += isDivider ? 24 : 1;
-          if (gapRun >= 22) {
-            flushSegment(x - gapRun);
-            inSeg = false;
-            gapRun = 0;
-          }
-        }
-      }
-      if (inSeg) {
-        flushSegment(xMaxBound - 1);
+        if (inSeg) flushSegment(xMaxBound - 1);
       }
     }
   }
@@ -465,6 +505,7 @@ function detectUncoveredHandwrittenRegions(
 interface CandidateLine {
   bbox: [number, number, number, number];
   baseline: [number, number][];
+  boundaryPolygon?: [number, number][];
   textLocal: string;
   confRaw: number;
   hasTableHint: boolean;
@@ -639,9 +680,10 @@ export async function runPageOcrAndEscalation(
     candidateLines.map((c) => c.bbox)
   );
 
-  for (const bbox of uncoveredRegions) {
+  for (const { bbox, polygon } of uncoveredRegions) {
     candidateLines.push({
       bbox,
+      boundaryPolygon: polygon,
       baseline: [
         [bbox[0], bbox[3] - 5],
         [bbox[2], bbox[3] - 5],
@@ -695,7 +737,7 @@ export async function runPageOcrAndEscalation(
       regionId = tableRegionId;
     }
 
-    const poly: [number, number][] = [
+    const poly: [number, number][] = item.boundaryPolygon ?? [
       [item.bbox[0], item.bbox[1]],
       [item.bbox[2], item.bbox[1]],
       [item.bbox[2], item.bbox[3]],
@@ -775,6 +817,7 @@ export async function runPageOcrAndEscalation(
           if (
             resp.status === 400 ||
             resp.status === 401 ||
+            resp.status === 402 ||
             resp.status === 403 ||
             resp.status === 429 ||
             resp.status === 503 ||

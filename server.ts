@@ -509,9 +509,20 @@ async function startServer() {
           error: `${providerLabel} selecionado, mas a chave de API não está configurada nas Secrets do servidor.`,
         });
       }
-      if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED/i.test(rawMsg)) {
-        return res.status(status === 401 ? 401 : 403).json({
-          error: `A chave ou permissões de ${providerLabel} são inválidas. Verifica as Secrets do servidor.`,
+      if (status === 402 || /insufficient credit|not enough credit|required credits/i.test(rawMsg)) {
+        return res.status(402).json({
+          error:
+            'A chave OpenRouter não tem créditos pagos. A aplicação usa a variante gratuita (nemotron-3.5-super-vl:free); se o erro persistir, verifica se a chave permite modelos gratuitos.',
+        });
+      }
+      if (status === 401 || /API_KEY_INVALID/i.test(rawMsg)) {
+        return res.status(401).json({
+          error: `A chave de ${providerLabel} é inválida. Verifica as Secrets do servidor.`,
+        });
+      }
+      if (status === 403 || /PERMISSION_DENIED/i.test(rawMsg)) {
+        return res.status(403).json({
+          error: `A chave de ${providerLabel} não tem permissão para este pedido (modelo restrito ou rate limit do nível gratuito). Tenta de novo dentro de um minuto ou usa a variante gratuita.`,
         });
       }
       if (status === 429 || /RESOURCE_EXHAUSTED/i.test(rawMsg)) {

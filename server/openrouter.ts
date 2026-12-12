@@ -1,6 +1,6 @@
 import type { LineTranscriptionResponse } from './gemini.js';
 
-const MODEL = 'nvidia/nemotron-3.5-super-vl';
+const MODEL = 'nvidia/nemotron-3.5-super-vl:free';
 const USD_TO_EUR = 0.92;
 
 function getApiKey(): string {
@@ -43,8 +43,24 @@ export async function transcribeLineCropWithNemotron(
     body: JSON.stringify({
       model: MODEL,
       temperature: 0.1,
-      max_tokens: 180,
-      response_format: { type: 'json_object' },
+      max_tokens: 512,
+      response_format: {
+        type: 'json_schema',
+        json_schema: {
+          name: 'line_transcription',
+          strict: true,
+          schema: {
+            type: 'object',
+            properties: {
+              text: { type: 'string' },
+              legible: { type: 'boolean' },
+              confidence: { type: 'number' },
+            },
+            required: ['text', 'legible', 'confidence'],
+            additionalProperties: false,
+          },
+        },
+      },
       messages: [
         {
           role: 'system',
@@ -88,7 +104,7 @@ export async function transcribeLineCropWithNemotron(
 
   const tokensIn = payload.usage?.prompt_tokens ?? 0;
   const tokensOut = payload.usage?.completion_tokens ?? 0;
-  const costUsd = payload.usage?.cost ?? (tokensIn * 0.05267 + tokensOut * 0.4676) / 1_000_000;
+  const costUsd = payload.usage?.cost ?? 0;
   const cleanText = (parsed.text ?? '').trim() || '[ilegível]';
   const legible = parsed.legible ?? cleanText !== '[ilegível]';
   const confidence = Math.max(0.05, Math.min(0.99, Number(parsed.confidence ?? (legible ? 0.88 : 0.25))));
